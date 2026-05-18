@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"io"
 	"sort"
 	"telekom-dungeon/internal/config"
 	"time"
@@ -11,10 +12,10 @@ type GameEngine struct {
 	Config      config.Config
 	Players     map[int]*Player
 	ClosingTime time.Time
-	OutLogs     []string
+	Output      io.Writer
 }
 
-func NewGameEngine(cfg config.Config) *GameEngine {
+func NewGameEngine(cfg config.Config, out io.Writer) *GameEngine {
 	dungeonDuration := time.Duration(cfg.Duration) * time.Hour
 	closingTime := cfg.OpenAt.Time.Add(dungeonDuration)
 
@@ -22,7 +23,7 @@ func NewGameEngine(cfg config.Config) *GameEngine {
 		Config:      cfg,
 		Players:     make(map[int]*Player),
 		ClosingTime: closingTime,
-		OutLogs:     make([]string, 0),
+		Output:      out,
 	}
 
 }
@@ -54,7 +55,7 @@ func (e *GameEngine) HandleEvent(event PlayerEvent) {
 	if event.ActionID == ActionEnterTheDungeon && event.TimeOfEvent.Before(e.Config.OpenAt.Time) {
 		player.state = StateTerminal
 		player.finalStatus = StatusDisqual
-		e.OutLogs = append(e.OutLogs, fmt.Sprintf("[%v] Player [%d] is disqualified\n", timeString, event.PlayerID))
+		fmt.Fprintf(e.Output, "[%v] Player [%d] is disqualified\n", timeString, event.PlayerID)
 		return
 	}
 
@@ -65,7 +66,7 @@ func (e *GameEngine) HandleEvent(event PlayerEvent) {
 	}
 	if !allowedEvents[event.ActionID] || !stateExists {
 		player.state = StateTerminal
-		e.OutLogs = append(e.OutLogs, fmt.Sprintf("[%v] Player [%d] is disqualified\n", timeString, event.PlayerID))
+		fmt.Fprintf(e.Output, "[%v] Player [%d] is disqualified\n", timeString, event.PlayerID)
 		return
 	}
 
@@ -73,7 +74,7 @@ func (e *GameEngine) HandleEvent(event PlayerEvent) {
 	if exists {
 		handler(player, event, e)
 	} else {
-		e.OutLogs = append(e.OutLogs, fmt.Sprintf("[%v] Unknown action [%d] from Player [%d]\n", timeString, event.ActionID, event.PlayerID))
+		fmt.Fprintf(e.Output, "[%v] Unknown action [%d] from Player [%d]\n", timeString, event.ActionID, event.PlayerID)
 	}
 
 }
@@ -91,7 +92,7 @@ func (e *GameEngine) FinalRes() {
 		}
 	}
 
-	e.OutLogs = append(e.OutLogs, "Final report: \n")
+	fmt.Fprintf(e.Output, "Final report: \n")
 
 	sortedPlayers := make([]*Player, 0, len(e.Players))
 
@@ -109,13 +110,13 @@ func (e *GameEngine) FinalRes() {
 			avgFloorTime = player.totalFloorTime / time.Duration(player.clearedCount)
 		}
 
-		e.OutLogs = append(e.OutLogs, fmt.Sprintf("[%s] %d [%v, %v, %v] HP:%d\n",
+		fmt.Fprintf(e.Output, "[%s] %d [%v, %v, %v] HP:%d\n",
 			player.finalStatus,
 			player.id,
 			DurationToTimeOnly(player.totalDungeonTime),
 			DurationToTimeOnly(avgFloorTime),
 			DurationToTimeOnly(player.bossKillTime),
-			player.hp))
+			player.hp)
 	}
 }
 

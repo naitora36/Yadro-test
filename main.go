@@ -36,7 +36,7 @@ func main() {
 		}
 	}()
 
-	ge := engine.NewGameEngine(cfg)
+	ge := engine.NewGameEngine(cfg, os.Stdout)
 	input := bufio.NewScanner(file)
 
 	var lastEventTime time.Time
@@ -63,9 +63,6 @@ func main() {
 		ge.HandleEvent(event)
 	}
 	ge.FinalRes()
-	for _, logLine := range ge.OutLogs {
-		fmt.Print(logLine)
-	}
 
 }
 

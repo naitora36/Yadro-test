@@ -1,0 +1,13 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    volumes:
+      - ./data:/data
+    command: ["-config", "/data/config.json", "-input", "/data/events"]
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
