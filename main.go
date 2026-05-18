@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"telekom-dungeon/config"
@@ -95,9 +96,159 @@ type Player struct {
 
 type PlayerEvent struct {
 	timeOfEvent time.Time
+	timeString  string
 	playerID    int
 	actionID    int
 	extra       string
+}
+type EventHandler func(player *Player, event PlayerEvent, engine *GameEngine)
+
+var eventHandlers = map[int]EventHandler{
+	ActionRegister:               handleRegister,
+	ActionEnterTheDungeon:        handleEnterTheDungeon,
+	ActionKilledTheMonster:       handleKilledTheMonster,
+	ActionWentToTheNextFloor:     handleWentToTheNextFloor,
+	ActionWentToThePreviousFloor: handleWentToThePreviousFloor,
+	ActionWentToTheBoosFloor:     handleWentToTheBossFloor,
+	ActionKilledTheBoss:          handleKilledTheBoss,
+	ActionLeftTheDungeon:         handleLeftTheDungeon,
+	ActionCannotContinue:         handleCannotContinue,
+	ActionHeal:                   handleHeal,
+	ActionDamage:                 handleDamage,
+}
+
+func handleRegister(player *Player, event PlayerEvent, engine *GameEngine) {
+	player.state = StateRegistered
+	fmt.Printf("[%v] Player [%d] registered\n", event.timeString, event.playerID)
+}
+
+func handleEnterTheDungeon(player *Player, event PlayerEvent, engine *GameEngine) {
+	player.state = StateInDungeon
+	player.currentFloor = 1
+	player.dungeonEntryTime = event.timeOfEvent
+	player.floorEnterTime = event.timeOfEvent
+	fmt.Printf("[%v] Player [%d] entered the dungeon\n", event.timeString, event.playerID)
+}
+
+func handleKilledTheMonster(player *Player, event PlayerEvent, engine *GameEngine) {
+	if player.monstersKilled[player.currentFloor] < engine.Config.Monsters {
+		player.monstersKilled[player.currentFloor] += 1
+		fmt.Printf("[%v] Player [%d] killed the monster\n", event.timeString, event.playerID)
+
+		if player.monstersKilled[player.currentFloor] == engine.Config.Monsters {
+			if !player.clearedFloors[player.currentFloor] {
+				player.clearedFloors[player.currentFloor] = true
+				player.clearedCount++
+				timeSpentOnFloor := event.timeOfEvent.Sub(player.floorEnterTime)
+				player.totalFloorTime += timeSpentOnFloor
+			}
+		}
+	} else {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+	}
+}
+
+func handleWentToTheNextFloor(player *Player, event PlayerEvent, engine *GameEngine) {
+	if player.currentFloor < engine.Config.Floors {
+		player.currentFloor += 1
+		player.floorEnterTime = event.timeOfEvent
+		fmt.Printf("[%v] Player [%d] went to the next floor\n", event.timeString, event.playerID)
+	} else {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+	}
+
+}
+
+func handleWentToThePreviousFloor(player *Player, event PlayerEvent, engine *GameEngine) {
+	if player.currentFloor <= 1 {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+	} else {
+		player.currentFloor -= 1
+		player.floorEnterTime = event.timeOfEvent
+		fmt.Printf("[%v] Player [%d] went to the previous floor\n", event.timeString, event.playerID)
+	}
+}
+
+func handleWentToTheBossFloor(player *Player, event PlayerEvent, engine *GameEngine) {
+	if player.currentFloor == engine.Config.Floors {
+		player.state = StateBossFloor
+		player.bossEnterTime = event.timeOfEvent
+		fmt.Printf("[%v] Player [%d] entered the boss's floor\n", event.timeString, event.playerID)
+	} else {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+	}
+}
+
+func handleKilledTheBoss(player *Player, event PlayerEvent, engine *GameEngine) {
+	if !player.isBossKilled {
+		player.isBossKilled = true
+		player.bossKillTime = event.timeOfEvent.Sub(player.bossEnterTime)
+		fmt.Printf("[%v] Player [%d] killed the boss\n", event.timeString, event.playerID)
+	} else {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+	}
+}
+
+func handleLeftTheDungeon(player *Player, event PlayerEvent, engine *GameEngine) {
+	player.state = StateTerminal
+	player.totalDungeonTime = event.timeOfEvent.Sub(player.dungeonEntryTime)
+
+	if player.clearedCount == engine.Config.Floors-1 && player.isBossKilled {
+		player.finalStatus = StatusSuccess
+	} else {
+		player.finalStatus = StatusFail
+	}
+	fmt.Printf("[%v] Player [%d] left the dungeon\n", event.timeString, event.playerID)
+}
+
+func handleCannotContinue(player *Player, event PlayerEvent, engine *GameEngine) {
+	player.state = StateTerminal
+	player.finalStatus = StatusDisqual
+	if !player.dungeonEntryTime.IsZero() {
+		player.totalDungeonTime = event.timeOfEvent.Sub(player.dungeonEntryTime)
+	}
+	fmt.Printf("[%v] Player [%d] cannot continue due to [%s]\n", event.timeString, event.playerID, event.extra)
+}
+
+func handleHeal(player *Player, event PlayerEvent, engine *GameEngine) {
+	restoredHealth, err := strconv.Atoi(event.extra)
+	if err != nil {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+		return
+		// slog.Error("error when parsing extra to health", "error", err)
+	}
+	if restoredHealth < 0 {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+		return
+	}
+	if player.hp+restoredHealth > 100 {
+		player.hp = 100
+	} else {
+		player.hp += restoredHealth
+	}
+	fmt.Printf("[%v] Player [%d] has restored [%d] of health\n", event.timeString, event.playerID, restoredHealth)
+}
+
+func handleDamage(player *Player, event PlayerEvent, engine *GameEngine) {
+	damage, err := strconv.Atoi(event.extra)
+	if err != nil {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+		return
+		// slog.Error("error when parsing extra to damage", "error", err)
+	}
+	if damage < 0 {
+		fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", event.timeString, event.playerID, event.actionID)
+		return
+	}
+	player.hp -= damage
+	fmt.Printf("[%v] Player [%d] received [%d] of damage\n", event.timeString, event.playerID, damage)
+	if player.hp <= 0 {
+		player.state = StateTerminal
+		player.finalStatus = StatusFail
+		player.hp = 0
+		player.totalDungeonTime = event.timeOfEvent.Sub(player.dungeonEntryTime)
+		fmt.Printf("[%v] Player [%d] is dead\n", event.timeString, event.playerID)
+	}
 }
 
 type GameEngine struct {
@@ -106,23 +257,23 @@ type GameEngine struct {
 	closingTime time.Time
 }
 
-func (e *GameEngine) HandleEvent(rawEvent PlayerEvent) {
-	timeString := rawEvent.timeOfEvent.Format(time.TimeOnly)
-
-	player, exist := e.Players[rawEvent.playerID]
+func (e *GameEngine) HandleEvent(event PlayerEvent) {
+	timeString := event.timeOfEvent.Format(time.TimeOnly)
+	event.timeString = timeString
+	player, exist := e.Players[event.playerID]
 	if !exist {
 		player = &Player{
-			id:             rawEvent.playerID,
+			id:             event.playerID,
 			hp:             100,
 			state:          StateUnknown,
 			monstersKilled: make(map[int]int),
 			clearedFloors:  make(map[int]bool),
-			finalStatus:    StatusDisqual, // а что если пользователь зарегистрировался, но ничего не сделал за партию
+			finalStatus:    StatusDisqual,
 		}
-		e.Players[rawEvent.playerID] = player
+		e.Players[event.playerID] = player
 	}
 
-	if rawEvent.timeOfEvent.After(e.closingTime) {
+	if event.timeOfEvent.After(e.closingTime) {
 		if player.state == StateInDungeon || player.state == StateBossFloor {
 			player.state = StateTerminal
 			player.finalStatus = StatusFail
@@ -130,132 +281,34 @@ func (e *GameEngine) HandleEvent(rawEvent PlayerEvent) {
 		}
 		return
 	}
+
+	if event.actionID == ActionEnterTheDungeon && event.timeOfEvent.Before(e.Config.OpenAt.Time) {
+		player.state = StateTerminal
+		player.finalStatus = StatusDisqual
+		fmt.Printf("[%v] Player [%d] is disqualified\n", timeString, event.playerID)
+		return
+	}
+
 	allowedEvents, stateExists := ValidTransitions[player.state]
 
 	if player.state == StateTerminal {
 		return
 	}
-	if !allowedEvents[rawEvent.actionID] || !stateExists {
+	if !allowedEvents[event.actionID] || !stateExists {
 		player.state = StateTerminal
-		fmt.Printf("[%v] Player [%d] is disqualified\n", timeString, rawEvent.playerID)
+		fmt.Printf("[%v] Player [%d] is disqualified\n", timeString, event.playerID)
 		return
 	}
 
-	switch rawEvent.actionID {
-	case ActionRegister:
-		player.state = StateRegistered
-		fmt.Printf("[%v] Player [%d] registered\n", timeString, rawEvent.playerID)
-	case ActionEnterTheDungeon:
-		player.state = StateInDungeon
-		player.currentFloor = 1
-		player.dungeonEntryTime = rawEvent.timeOfEvent
-		player.floorEnterTime = rawEvent.timeOfEvent
-		fmt.Printf("[%v] Player [%d] entered the dungeon\n", timeString, rawEvent.playerID)
-	case ActionKilledTheMonster:
-		if player.monstersKilled[player.currentFloor] < e.Config.Monsters {
-			player.monstersKilled[player.currentFloor] += 1
-			fmt.Printf("[%v] Player [%d] killed the monster\n", timeString, rawEvent.playerID)
-
-			if player.monstersKilled[player.currentFloor] == e.Config.Monsters {
-				if !player.clearedFloors[player.currentFloor] {
-					player.clearedFloors[player.currentFloor] = true
-					player.clearedCount++
-					timeSpentOnFloor := rawEvent.timeOfEvent.Sub(player.floorEnterTime)
-					player.totalFloorTime += timeSpentOnFloor
-				}
-			}
-		} else {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-		}
-	case ActionWentToTheNextFloor:
-		if player.currentFloor < e.Config.Floors {
-			player.currentFloor += 1
-			player.floorEnterTime = rawEvent.timeOfEvent
-			fmt.Printf("[%v] Player [%d] went to the next floor\n", timeString, rawEvent.playerID)
-		} else {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-		}
-	case ActionWentToThePreviousFloor:
-		if player.currentFloor <= 1 {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-		} else {
-			player.currentFloor -= 1
-			player.floorEnterTime = rawEvent.timeOfEvent
-			fmt.Printf("[%v] Player [%d] went to the previous floor\n", timeString, rawEvent.playerID)
-		}
-	case ActionWentToTheBoosFloor:
-		if player.currentFloor == e.Config.Floors {
-			player.state = StateBossFloor
-			player.bossEnterTime = rawEvent.timeOfEvent
-			fmt.Printf("[%v] Player [%d] entered the boss's floor\n", timeString, rawEvent.playerID)
-		} else {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-		}
-	case ActionKilledTheBoss:
-		if !player.isBossKilled {
-			player.isBossKilled = true
-			player.bossKillTime = rawEvent.timeOfEvent.Sub(player.bossEnterTime)
-			fmt.Printf("[%v] Player [%d] killed the boss\n", timeString, rawEvent.playerID)
-		} else {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-		}
-	case ActionLeftTheDungeon:
-		player.state = StateTerminal
-		player.totalDungeonTime = rawEvent.timeOfEvent.Sub(player.dungeonEntryTime)
-
-		if player.clearedCount == e.Config.Floors-1 && player.isBossKilled {
-			player.finalStatus = StatusSuccess
-		} else {
-			player.finalStatus = StatusFail
-		}
-		fmt.Printf("[%v] Player [%d] left the dungeon\n", timeString, rawEvent.playerID)
-	case ActionCannotContinue:
-		player.state = StateTerminal
-		player.finalStatus = StatusDisqual
-		if !player.dungeonEntryTime.IsZero() {
-			player.totalDungeonTime = rawEvent.timeOfEvent.Sub(player.dungeonEntryTime)
-		}
-		fmt.Printf("[%v] Player [%d] cannot continue due to [%s]\n", timeString, rawEvent.playerID, rawEvent.extra)
-	case ActionHeal:
-		restoredHealth, err := strconv.Atoi(rawEvent.extra)
-		if err != nil {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-			return
-			// slog.Error("error when parsing extra to health", "error", err)
-		}
-		if restoredHealth < 0 {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-			return
-		}
-		if player.hp+restoredHealth > 100 {
-			player.hp = 100
-		} else {
-			player.hp += restoredHealth
-		}
-		fmt.Printf("[%v] Player [%d] has restored [%d] of health\n", timeString, rawEvent.playerID, restoredHealth)
-	case ActionDamage:
-		damage, err := strconv.Atoi(rawEvent.extra)
-		if err != nil {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-			return
-			// slog.Error("error when parsing extra to damage", "error", err)
-		}
-		if damage < 0 {
-			fmt.Printf("[%v] Player [%d] makes impossible move [%d]\n", timeString, rawEvent.playerID, rawEvent.actionID)
-			return
-		}
-		player.hp -= damage
-		fmt.Printf("[%v] Player [%d] received [%d] of damage\n", timeString, rawEvent.playerID, damage)
-		if player.hp <= 0 {
-			player.state = StateTerminal
-			player.finalStatus = StatusFail
-			player.hp = 0
-			player.totalDungeonTime = rawEvent.timeOfEvent.Sub(player.dungeonEntryTime)
-			fmt.Printf("[%v] Player [%d] is dead\n", timeString, rawEvent.playerID)
-		}
+	handler, exists := eventHandlers[event.actionID]
+	if exists {
+		handler(player, event, e)
+	} else {
+		fmt.Printf("[%v] Unknown action [%d] from Player [%d]\n", timeString, event.actionID, event.playerID)
 	}
 
 }
+
 func (e *GameEngine) FinalRes() {
 	for _, player := range e.Players {
 		switch player.state {
@@ -270,7 +323,18 @@ func (e *GameEngine) FinalRes() {
 	}
 
 	fmt.Printf("\nFinal report: \n")
+
+	sortedPlayers := make([]*Player, 0, len(e.Players))
+
 	for _, player := range e.Players {
+		sortedPlayers = append(sortedPlayers, player)
+	}
+
+	sort.Slice(sortedPlayers, func(i, j int) bool {
+		return sortedPlayers[i].id < sortedPlayers[j].id
+	})
+
+	for _, player := range sortedPlayers {
 		var avgFloorTime time.Duration
 		if player.clearedCount > 0 {
 			avgFloorTime = player.totalFloorTime / time.Duration(player.clearedCount)
@@ -290,14 +354,16 @@ func DurationToTimeOnly(d time.Duration) string {
 
 func main() {
 	var configPath string
+	var inputPath string
 	flag.StringVar(&configPath, "config", "config.json", "configuration file")
+	flag.StringVar(&inputPath, "input", "events", "file with input")
 	flag.Parse()
 
 	cfg := config.GetConfig(configPath)
 
 	fmt.Println(cfg)
 
-	file, err := os.Open("events")
+	file, err := os.Open(inputPath)
 	if err != nil {
 		slog.Error("error when open file", "error", err)
 	}
@@ -318,20 +384,28 @@ func main() {
 		closingTime: closingTime,
 	}
 	input := bufio.NewScanner(file)
+
 	var lastEventTime time.Time
+	var dayOffset time.Duration
 
 	for input.Scan() {
 		if input.Err() != nil {
 			slog.Error("error when processing line", "error", input.Err())
 		}
+
 		event, err := parseLine(input.Text())
 		if err != nil {
 			continue
 		}
+
+		event.timeOfEvent = event.timeOfEvent.Add(dayOffset)
+
 		if !lastEventTime.IsZero() && event.timeOfEvent.Before(lastEventTime) {
-			slog.Error("events are not ordered by time", "current", event.timeOfEvent, "previous", lastEventTime)
-			os.Exit(1)
+			dayOffset += 24 * time.Hour
+			event.timeOfEvent = event.timeOfEvent.Add(24 * time.Hour)
 		}
+		lastEventTime = event.timeOfEvent
+
 		ge.HandleEvent(event)
 	}
 	ge.FinalRes()
